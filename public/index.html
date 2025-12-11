@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Universal Video Downloader</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <style>
+        [v-cloak] { display: none; }
+        .line-clamp-2 { 
+            display: -webkit-box; 
+            -webkit-line-clamp: 2; 
+            line-clamp: 2;
+            -webkit-box-orient: vertical; 
+            overflow: hidden; 
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen p-8">
+    <div id="app" v-cloak class="max-w-7xl mx-auto">
+        
+        <!-- 标题和全局设置 -->
+        <div class="bg-white p-6 rounded-lg shadow-md mb-6">
+            <h1 class="text-3xl font-bold mb-6 text-gray-800">🎬 Universal Video Downloader</h1>
+            
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Cookie (SESSDATA) - 仅 Bilibili 需要</label>
+                    <input type="password" v-model="settings.cookie" placeholder="粘贴 Bilibili SESSDATA 以解锁1080P+" class="w-full rounded-md border border-gray-300 shadow-sm p-2">
+                    <p class="text-xs text-gray-500 mt-1">云服务器部署建议必填，否则可能限流或只有480P。</p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Bilibili 默认画质</label>
+                    <select v-model="settings.quality" class="w-full rounded-md border border-gray-300 shadow-sm p-2">
+                        <option value="2160">4K (2160P)</option>
+                        <option value="1080">1080P</option>
+                        <option value="720">720P</option>
+                        <option value="480">480P</option>
+                    </select>
+                </div>
+            </div>
+            
+            <button @click="saveSettings" class="mt-4 bg-gray-600 text-white px-6 py-2 rounded-md hover:bg-gray-700">
+                保存设置
+            </button>
+        </div>
+
+        <!-- Tab 导航 -->
+        <div class="bg-white rounded-lg shadow-md mb-6 overflow-hidden">
+            <div class="flex border-b">
+                <button @click="activeTab = 'search'" 
+                        :class="['flex-1 px-6 py-4 font-medium transition-colors text-center', 
+                                 activeTab === 'search' 
+                                   ? 'text-blue-600 bg-blue-50 border-b-2 border-blue-600' 
+                                   : 'text-gray-600 hover:bg-gray-50']">
+                    🔍 Bilibili 搜索
+                </button>
+                <button @click="activeTab = 'bilibili-link'" 
+                        :class="['flex-1 px-6 py-4 font-medium transition-colors text-center', 
+                                 activeTab === 'bilibili-link' 
+                                   ? 'text-blue-600 bg-blue-50 border-b-2 border-blue-600' 
+                                   : 'text-gray-600 hover:bg-gray-50']">
+                    🔗 Bilibili 链接
+                </button>
+                <button @click="activeTab = 'youtube'" 
+                        :class="['flex-1 px-6 py-4 font-medium transition-colors text-center', 
+                                 activeTab === 'youtube' 
+                                   ? 'text-red-600 bg-red-50 border-b-2 border-red-600' 
+                                   : 'text-gray-600 hover:bg-gray-50']">
+                    📺 YouTube 下载
+                </button>
+            </div>
+            
+            <!-- Tab 内容区 -->
+            <div class="p-6">
+                
+                <!-- Tab 1: Bilibili 搜索 -->
+                <div v-show="activeTab === 'search'">
+                    <div class="flex gap-2 mb-6">
+                        <input v-model="keyword" @keyup.enter="search" type="text" placeholder="输入搜索关键词..." class="flex-1 rounded-md border border-gray-300 p-3">
+                        <input v-model.number="limit" type="number" class="w-24 rounded-md border border-gray-300 p-3" placeholder="数量" min="1" max="50">
+                        <button @click="search" class="bg-blue-600 text-white px-8 py-3 rounded-md hover:bg-blue-700 font-medium" :disabled="loading">
+                            {{ loading ? '搜索中...' : '搜索' }}
+                        </button>
+                    </div>
+
+                    <!-- 搜索结果 -->
+                    <div v-if="list.length > 0">
+                        <div class="flex justify-between items-center mb-4 p-4 bg-gray-50 rounded-lg">
+                            <div class="flex items-center gap-3">
+                                <input type="checkbox" @change="toggleAll" :checked="isAllSelected" class="h-5 w-5 rounded">
+                                <span class="text-sm font-medium text-gray-700">全选 ({{ selectedCount }} 已选)</span>
+                            </div>
+                            <button @click="downloadSelected" :disabled="selectedCount === 0" 
+                                    class="bg-green-600 text-white px-6 py-2 rounded-md hover:bg-green-700 disabled:opacity-50 font-medium">
+                                批量下载 ({{ selectedCount }})
+                            </button>
+                        </div>
+
+                        <div class="space-y-3">
+                            <div v-for="item in list" :key="item.id" class="border rounded-lg p-4 hover:bg-gray-50 transition-colors">
+                                <div class="flex gap-4">
+                                    <input type="checkbox" v-model="item.selected" class="h-5 w-5 rounded mt-1">
+                                    <img :src="item.pic" class="w-32 h-20 object-cover rounded shadow-sm">
+                                    <div class="flex-1">
+                                        <a :href="item.url" target="_blank" class="font-medium text-blue-600 hover:underline line-clamp-2 block mb-1">{{ item.title }}</a>
+                                        <div class="text-sm text-gray-500">UP: {{ item.author }}</div>
+                                        <div class="text-sm text-gray-500 mt-1">时长: {{ item.duration }} | 播放: {{ item.play }}</div>
+                                    </div>
+                                    <div class="w-48">
+                                        <div v-if="tasks[item.id]" class="w-full">
+                                            <div class="flex justify-between text-xs mb-1">
+                                                <span :class="statusColor(tasks[item.id].status)">{{ statusText(tasks[item.id].status) }}</span>
+                                                <span>{{ tasks[item.id].progress.toFixed(1) }}%</span>
+                                            </div>
+                                            <div class="w-full bg-gray-200 rounded-full h-2.5">
+                                                <div class="bg-blue-600 h-2.5 rounded-full transition-all duration-300" :style="{ width: tasks[item.id].progress + '%' }"></div>
+                                            </div>
+                                        </div>
+                                        <div v-else class="text-gray-400 text-sm">未下载</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div v-if="list.length === 0 && !loading" class="text-center py-12 text-gray-500">
+                        请输入关键词并搜索
+                    </div>
+                </div>
+                
+                <!-- Tab 2: Bilibili 链接下载 -->
+                <div v-show="activeTab === 'bilibili-link'" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Bilibili 视频链接</label>
+                        <textarea v-model="bilibiliUrl" 
+                                  rows="6" 
+                                  placeholder="粘贴 Bilibili 视频链接，支持多个链接（每行一个）&#10;&#10;支持格式：&#10;• https://www.bilibili.com/video/BVxxxxxx&#10;• https://b23.tv/xxxxxx (短链接)&#10;• BVxxxxxx (直接输入BV号)"
+                                  class="w-full rounded-md border border-gray-300 p-3 font-mono text-sm"></textarea>
+                    </div>
+                    <div class="flex gap-3">
+                        <button @click="downloadBilibiliLinks" 
+                                :disabled="!bilibiliUrl.trim()"
+                                class="bg-blue-600 text-white px-8 py-3 rounded-md hover:bg-blue-700 disabled:opacity-50 font-medium">
+                            开始下载
+                        </button>
+                        <button @click="bilibiliUrl = ''" 
+                                class="bg-gray-300 text-gray-700 px-6 py-3 rounded-md hover:bg-gray-400 font-medium">
+                            清空
+                        </button>
+                    </div>
+                    <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                        <p class="text-sm text-blue-800">💡 提示：下载 1080P 及以上画质需要在上方设置中填写有效的 Cookie (SESSDATA)</p>
+                    </div>
+                </div>
+                
+                <!-- Tab 3: YouTube 下载 -->
+                <div v-show="activeTab === 'youtube'" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">YouTube 视频链接</label>
+                        <textarea v-model="youtubeUrl" 
+                                  rows="6" 
+                                  placeholder="粘贴 YouTube 视频链接，支持多个链接（每行一个）&#10;&#10;支持格式：&#10;• https://www.youtube.com/watch?v=xxxxxx&#10;• https://youtu.be/xxxxxx (短链接)&#10;• https://www.youtube.com/shorts/xxxxxx"
+                                  class="w-full rounded-md border border-gray-300 p-3 font-mono text-sm"></textarea>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">画质选择</label>
+                            <select v-model="youtubeQuality" class="w-full rounded-md border border-gray-300 p-2">
+                                <option value="4320">8K (4320P)</option>
+                                <option value="2160">4K (2160P)</option>
+                                <option value="1440">2K (1440P)</option>
+                                <option value="1080">Full HD (1080P)</option>
+                                <option value="720">HD (720P)</option>
+                                <option value="480">SD (480P)</option>
+                                <option value="360">Low (360P)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex gap-3">
+                        <button @click="downloadYoutubeLinks" 
+                                :disabled="!youtubeUrl.trim()"
+                                class="bg-red-600 text-white px-8 py-3 rounded-md hover:bg-red-700 disabled:opacity-50 font-medium">
+                            开始下载
+                        </button>
+                        <button @click="youtubeUrl = ''" 
+                                class="bg-gray-300 text-gray-700 px-6 py-3 rounded-md hover:bg-gray-400 font-medium">
+                            清空
+                        </button>
+                    </div>
+                    <div class="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+                        <p class="text-sm text-yellow-800">⚠️ 注意：YouTube 下载速度取决于网络环境，部分地区可能需要代理</p>
+                    </div>
+                </div>
+                
+            </div>
+        </div>
+
+        <!-- 统一下载任务队列 -->
+        <div class="bg-white rounded-lg shadow-md p-6" v-if="Object.keys(tasks).length > 0">
+            <h2 class="text-2xl font-bold mb-4 text-gray-800">📥 下载队列</h2>
+            <div class="space-y-3">
+                <div v-for="(task, taskId) in tasks" :key="taskId" 
+                     class="border rounded-lg p-4 hover:bg-gray-50 transition-colors">
+                    <div class="flex justify-between items-start mb-3">
+                        <div class="flex-1">
+                            <div class="flex items-center gap-2 mb-1">
+                                <span class="text-xs font-mono text-gray-400">{{ taskId }}</span>
+                                <span v-if="task.platform" 
+                                      :class="['px-2 py-0.5 rounded text-xs font-medium', 
+                                               task.platform === 'youtube' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700']">
+                                    {{ task.platform === 'youtube' ? 'YouTube' : 'Bilibili' }}
+                                </span>
+                            </div>
+                            <div class="font-medium text-gray-800">{{ task.title || '解析中...' }}</div>
+                        </div>
+                        <span :class="['px-3 py-1 rounded-full text-sm font-medium', statusBadgeColor(task.status)]">
+                            {{ statusText(task.status) }}
+                        </span>
+                    </div>
+                    <div class="w-full bg-gray-200 rounded-full h-3 overflow-hidden">
+                        <div :class="['h-3 transition-all duration-300', progressBarColor(task.status)]" 
+                             :style="{ width: task.progress + '%' }"></div>
+                    </div>
+                    <div class="text-right text-sm text-gray-600 mt-1">{{ task.progress.toFixed(1) }}%</div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const { createApp, ref, computed } = Vue;
+        const socket = io();
+
+        createApp({
+            setup() {
+                // ===== 状态管理 =====
+                const activeTab = ref('search');
+                
+                // Tab 1: 搜索
+                const keyword = ref('原神');
+                const limit = ref(10);
+                const list = ref([]);
+                const loading = ref(false);
+                
+                // Tab 2: Bilibili 链接
+                const bilibiliUrl = ref('');
+                
+                // Tab 3: YouTube
+                const youtubeUrl = ref('');
+                const youtubeQuality = ref('1080');
+                
+                // 全局设置
+                const settings = ref({ cookie: '', quality: '1080' });
+                
+                // 下载任务状态
+                const tasks = ref({});
+
+                // ===== WebSocket 监听 =====
+                socket.on('task_update', (data) => {
+                    if (!tasks.value[data.id]) tasks.value[data.id] = {};
+                    tasks.value[data.id] = { ...tasks.value[data.id], ...data };
+                });
+
+                // ===== Tab 1: 搜索功能 =====
+                const search = async () => {
+                    loading.value = true;
+                    try {
+                        const res = await axios.get(`/api/search?keyword=${keyword.value}&limit=${limit.value}`);
+                        if (res.data.success) {
+                            list.value = res.data.data.map(v => ({ ...v, selected: false, platform: 'bilibili' }));
+                        } else {
+                            alert(res.data.msg || '搜索失败');
+                        }
+                    } catch (e) { 
+                        alert('搜索失败：' + (e.response?.data?.msg || e.message)); 
+                    }
+                    loading.value = false;
+                };
+
+                const downloadSelected = async () => {
+                    const targets = list.value.filter(i => i.selected).map(t => ({
+                        ...t,
+                        quality: settings.value.quality, // 传递画质设置
+                        platform: 'bilibili'
+                    }));
+                    
+                    targets.forEach(t => {
+                        tasks.value[t.id] = { status: 'waiting', progress: 0, platform: 'bilibili', title: t.title };
+                    });
+                    
+                    await axios.post('/api/download', { videos: targets });
+                    alert(`已添加 ${targets.length} 个下载任务`);
+                };
+
+                // ===== Tab 2: Bilibili 链接下载 =====
+                const downloadBilibiliLinks = async () => {
+                    const urls = bilibiliUrl.value.split('\n').filter(u => u.trim());
+                    if (urls.length === 0) {
+                        alert('请输入至少一个链接');
+                        return;
+                    }
+                    
+                    let successCount = 0;
+                    for (const url of urls) {
+                        try {
+                            const res = await axios.post('/api/download-url', { 
+                                url: url.trim(), 
+                                platform: 'bilibili',
+                                quality: settings.value.quality // 传递画质设置
+                            });
+                            if (res.data.success) {
+                                successCount++;
+                                // 初始化任务状态
+                                tasks.value[res.data.taskId] = { 
+                                    status: 'waiting', 
+                                    progress: 0, 
+                                    platform: 'bilibili',
+                                    title: url.trim()
+                                };
+                            }
+                        } catch (e) {
+                            console.error('添加下载失败:', e);
+                        }
+                    }
+                    
+                    bilibiliUrl.value = '';
+                    alert(`成功添加 ${successCount}/${urls.length} 个下载任务`);
+                };
+
+                // ===== Tab 3: YouTube 下载 =====
+                const downloadYoutubeLinks = async () => {
+                    const urls = youtubeUrl.value.split('\n').filter(u => u.trim());
+                    if (urls.length === 0) {
+                        alert('请输入至少一个链接');
+                        return;
+                    }
+                    
+                    let successCount = 0;
+                    for (const url of urls) {
+                        try {
+                            const res = await axios.post('/api/download-url', { 
+                                url: url.trim(), 
+                                platform: 'youtube',
+                                quality: youtubeQuality.value
+                            });
+                            if (res.data.success) {
+                                successCount++;
+                                // 初始化任务状态
+                                tasks.value[res.data.taskId] = { 
+                                    status: 'waiting', 
+                                    progress: 0, 
+                                    platform: 'youtube',
+                                    title: url.trim()
+                                };
+                            }
+                        } catch (e) {
+                            console.error('添加下载失败:', e);
+                        }
+                    }
+                    
+                    youtubeUrl.value = '';
+                    alert(`成功添加 ${successCount}/${urls.length} 个下载任务`);
+                };
+
+                // ===== 设置保存 =====
+                const saveSettings = async () => {
+                    await axios.post('/api/settings', settings.value);
+                    alert('设置已保存');
+                };
+
+                // ===== 计算属性 =====
+                const selectedCount = computed(() => list.value.filter(i => i.selected).length);
+                const isAllSelected = computed(() => list.value.length > 0 && list.value.every(i => i.selected));
+                
+                const toggleAll = () => {
+                    const val = !isAllSelected.value;
+                    list.value.forEach(i => i.selected = val);
+                };
+
+                // ===== 辅助函数 =====
+                const statusText = (s) => ({ 
+                    'waiting': '等待中', 
+                    'pending': '等待中',
+                    'downloading': '下载中', 
+                    'completed': '已完成', 
+                    'failed': '失败' 
+                }[s] || s);
+                
+                const statusColor = (s) => ({ 
+                    'waiting': 'text-gray-500',
+                    'pending': 'text-gray-500', 
+                    'downloading': 'text-blue-600', 
+                    'completed': 'text-green-600', 
+                    'failed': 'text-red-600' 
+                }[s] || '');
+                
+                const statusBadgeColor = (s) => ({ 
+                    'waiting': 'bg-gray-100 text-gray-700',
+                    'pending': 'bg-gray-100 text-gray-700', 
+                    'downloading': 'bg-blue-100 text-blue-700', 
+                    'completed': 'bg-green-100 text-green-700', 
+                    'failed': 'bg-red-100 text-red-700' 
+                }[s] || 'bg-gray-100 text-gray-700');
+                
+                const progressBarColor = (s) => ({ 
+                    'waiting': 'bg-gray-400',
+                    'pending': 'bg-gray-400', 
+                    'downloading': 'bg-blue-600', 
+                    'completed': 'bg-green-600', 
+                    'failed': 'bg-red-600' 
+                }[s] || 'bg-gray-400');
+
+                return { 
+                    activeTab,
+                    keyword, limit, list, loading, 
+                    bilibiliUrl, youtubeUrl, youtubeQuality,
+                    settings, tasks, 
+                    search, saveSettings, downloadSelected, 
+                    downloadBilibiliLinks, downloadYoutubeLinks,
+                    selectedCount, isAllSelected, toggleAll, 
+                    statusText, statusColor, statusBadgeColor, progressBarColor
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
